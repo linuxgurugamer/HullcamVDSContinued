@@ -67,8 +67,9 @@ namespace HullcamVDS
         [KSPField]
         public bool allowFlip = false;
 
+        // Field of view to start with. When a part doesn't set this (0), it starts at cameraFoVMax.
         [KSPField]
-        public float cameraFoV = 60;
+        public float cameraFoV = 0;
 
         [KSPField(isPersistant = false)]
         public float cameraClip = 0.1f; //0.05f;
@@ -910,7 +911,7 @@ namespace HullcamVDS
                 if (!sCameras.Contains(this))
                 {
                     sCameras.Add(this);
-                    this.cameraFoV = this.cameraFoVMax;
+                    this.cameraFoV = this.cameraFoV > 0 ? Mathf.Clamp(this.cameraFoV, this.cameraFoVMin, this.cameraFoVMax) : this.cameraFoVMax;
                     DebugOutput(String.Format("Added, now {0}", sCameras.Count));
                 }
                 vessel.OnJustAboutToBeDestroyed += CleanUp;
