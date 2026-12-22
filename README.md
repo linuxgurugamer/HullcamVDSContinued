@@ -11,7 +11,7 @@ Hullcam VDS - A Mechjeb hullcam fork
 
 Hullcam let's you add different cameras(black and white, grainy tv, nightvision, etc) to any part of your vehicle or construction.
 
-Docking ports have special docking cameras now and you can also see through the eyes of your Kerbals in EVA.
+Docking ports have special docking cameras now and you can also see through the eyes of your Kerbals in a command chair.
 
 Scroll down for a video demonstration of the new filters.
 
@@ -29,13 +29,12 @@ You can change these keys by editing \Gamedata\HullcameraVDS\Plugin\settings.cfg
 
 To view through the eyes of your Kerbal(s):
 
-EVA the Kerbal
+Seat the Kerbal in a command chair
 Right-click on it
 Select "Activate Camera"
 Press "Backspace" to deactivate the view.
-I suggest doing this in space, as walking around on Kerbin ... well ... the view can be quite dizzying. lol
 
-Also, first person view does work with no problems on a a command chair.
+This view isn't available while you're controlling a Kerbal on EVA, use a first person mod such as Through The Eyes for that.
 
 Also, if you right-click and drag while in the view, you can 'look around' a little.
 

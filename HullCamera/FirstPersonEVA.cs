@@ -60,6 +60,9 @@ public class EVACamera : MuMechModuleHullCamera
             return;
         }
 
+        // The view isn't supported while controlling a Kerbal on EVA, only when seated in a command chair.
+        Events["ActivateCamera"].guiActive = !vessel.isEVA;
+
         if (!camActive || CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
             return;
        
