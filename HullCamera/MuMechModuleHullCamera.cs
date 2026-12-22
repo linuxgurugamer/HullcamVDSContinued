@@ -602,12 +602,7 @@ namespace HullcamVDS
             if (camActive)
             {
                 LeaveCamera();
-                camActive = false;
             }
-
-            camEnabled = !camEnabled;
-            Events["EnableCamera"].guiName = camEnabled ? locDeactivateCamera : locActivateCamera;
-            DirtyWindow();
         }
 
         [KSPAction("#autoLOC_HULL_EVT_005")] //Next Camera
