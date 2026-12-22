@@ -27,6 +27,8 @@ Holding down the modifier key (Alt on Windows) while doing the Next/Previous/Exi
 
 You can change these keys by editing \Gamedata\HullcameraVDS\Plugin\settings.cfg
 
+These keys are shown for a few seconds after switching to a camera. Set DisplayKeyHints to false in the same file to turn that off.
+
 To view through the eyes of your Kerbal(s):
 
 Seat the Kerbal in a command chair

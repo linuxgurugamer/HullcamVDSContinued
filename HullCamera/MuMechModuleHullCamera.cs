@@ -140,6 +140,10 @@ namespace HullcamVDS
         private static string locSwitchCamera; //Switching to camera
         private static string locVessel; //on vessel
 
+        private static string locHintNext; //Next Camera
+        private static string locHintPrev; //Previous Camera
+        private static string locHintExit; //Exit Camera
+
         private static void LocalizationStringInit()
         {
             locActivateCamera = Localizer.Format("#autoLOC_HULL_EVT_001");
@@ -156,6 +160,10 @@ namespace HullcamVDS
             locControlPointChanged = Localizer.Format("#autoLOC_HULL_MSG_003");
             locSwitchCamera = Localizer.Format("#autoLOC_HULL_MSG_004");
             locVessel = Localizer.Format("#autoLOC_HULL_MSG_005");
+
+            locHintNext = Localizer.Format("#autoLOC_HULL_EVT_005");
+            locHintPrev = Localizer.Format("#autoLOC_HULL_EVT_006");
+            locHintExit = Localizer.Format("#autoLOC_HULL_MSG_006");
         }
 
         #endregion
@@ -183,6 +191,9 @@ namespace HullcamVDS
         public static bool sDisplayCameraNameWhenSwitching = true;
         public static bool sDisplayVesselNameWhenSwitching = true;
         public static float sMessageDuration = 3.0f;
+
+        // Shows the keys to switch and exit after switching to a camera.
+        public static bool sDisplayKeyHints = true;
 
         #endregion
 
@@ -249,6 +260,10 @@ namespace HullcamVDS
                     if (cfg.HasValue("DisplayVesselNameWhenSwitching"))
                     {
                         sDisplayVesselNameWhenSwitching = Boolean.Parse(cfg.GetValue("DisplayVesselNameWhenSwitching"));
+                    }
+                    if (cfg.HasValue("DisplayKeyHints"))
+                    {
+                        sDisplayKeyHints = Boolean.Parse(cfg.GetValue("DisplayKeyHints"));
                     }
                     if (cfg.HasValue("MessageDuration"))
                     {
@@ -398,6 +413,65 @@ namespace HullcamVDS
             }
 
             changeCameraMode();
+            UpdateKeyHints();
+        }
+
+        private static ScreenMessage sKeyHints = null;
+
+        // Shows the key hints for the current camera, in the same place as the ones for a Kerbal on EVA.
+        private static void UpdateKeyHints()
+        {
+            HideKeyHints();
+
+            // The keys only work in the flight view, and not while on EVA.
+            if (!sDisplayKeyHints || sCurrentCamera == null || FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.isEVA ||
+                CameraManager.Instance == null || CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
+            {
+                return;
+            }
+
+            List<string> hints = new List<string>();
+            AddKeyHint(hints, CAMERA_NEXT, locHintNext);
+            AddKeyHint(hints, CAMERA_PREV, locHintPrev);
+            if (sAllowMainCamera)
+            {
+                AddKeyHint(hints, CAMERA_RESET, locHintExit);
+            }
+
+            if (hints.Count > 0)
+            {
+                sKeyHints = ScreenMessages.PostScreenMessage(String.Join("\n", hints.ToArray()), sMessageDuration, ScreenMessageStyle.KERBAL_EVA);
+            }
+        }
+
+        private static void HideKeyHints()
+        {
+            if (sKeyHints != null && ScreenMessages.Instance != null && ScreenMessages.Instance.ActiveMessages.Contains(sKeyHints))
+            {
+                ScreenMessages.RemoveMessage(sKeyHints);
+            }
+            sKeyHints = null;
+        }
+
+        private static void AddKeyHint(List<string> hints, KeyBinding binding, string description)
+        {
+            KeyCodeExtended key = binding.primary.isNone ? binding.secondary : binding.primary;
+            if (key.isNone)
+            {
+                return;
+            }
+
+            // KSP only has the names of these keys, but the symbols are what's on the keyboard.
+            string keyName = key.ToString();
+            if (key.code == KeyCode.Minus)
+            {
+                keyName = "-";
+            }
+            else if (key.code == KeyCode.Equals)
+            {
+                keyName = "=";
+            }
+            hints.Add("[" + keyName + "]: " + description);
         }
 
         private void UpdateActivateLabel()
@@ -866,6 +940,11 @@ namespace HullcamVDS
         {
             if (CameraManager.Instance == null)
                 return;
+
+            if (m != CameraManager.CameraMode.Flight)
+            {
+                HideKeyHints();
+            }
 
             if (sCurrentCamera == null)
                 return;
