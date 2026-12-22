@@ -356,7 +356,12 @@ namespace HullcamVDS
 
             if (sOrigVesselTransformPart != null)
             {
-                if (GameSettings.MODIFIER_KEY.GetKey(false))
+                if (sOrigVesselTransformPart.vessel != FlightGlobals.ActiveVessel)
+                {
+                    // The part has ended up on another vessel (e.g. by undocking), so it's no use to this one.
+                    sOrigVesselTransformPart = null;
+                }
+                else if (GameSettings.MODIFIER_KEY.GetKey(false))
                 {
                     FlightGlobals.ActiveVessel.SetReferenceTransform(sOrigVesselTransformPart, true);
                     ScreenMessages.PostScreenMessage(locControlPointRestored + " " + sOrigVesselTransformPart.partInfo.title);
@@ -841,6 +846,12 @@ namespace HullcamVDS
 
         private void onVesselChange(Vessel v)
         {
+            // The saved control point belongs to the vessel we came from.
+            if (sOrigVesselTransformPart != null && sOrigVesselTransformPart.vessel != v)
+            {
+                sOrigVesselTransformPart = null;
+            }
+
             // We don't support viewing camera while in EVA, restore to default one
             // If you want to view HullCam while in EVA consider using something like OCISLY
             if (v.isEVA && sCurrentCamera != null)
