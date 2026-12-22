@@ -60,9 +60,11 @@ public class EVACamera : MuMechModuleHullCamera
             return;
         }
 
-        // The view isn't supported while controlling a Kerbal on EVA, only when seated in a command chair.
-        Events["ActivateCamera"].guiActive = !vessel.isEVA;
-        Events["EnableCamera"].guiActive = !vessel.isEVA;
+        // The rest is for a Kerbal in a command chair. On EVA the flight camera does the looking around.
+        if (vessel.isEVA)
+        {
+            return;
+        }
 
         if (!camActive || CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
             return;
@@ -120,6 +122,269 @@ public class EVACamera : MuMechModuleHullCamera
         cameraUp = rotation * Vector3.up;
         cameraPosition = headLocation + rotation * eyeOffset;
     }
+
+    #region View on EVA
+
+    // KSP steers a Kerbal on EVA by the direction of the flight camera. If the camera turned along with the Kerbal, they
+    // would keep turning each other. So on EVA the flight camera isn't attached to the Kerbal: KSP keeps controlling its
+    // direction, and we only move it to the Kerbal's head, after KSP has updated it and until just before the next update.
+
+    private const float evaMinPitch = -1.4F; // How far to look up (radians)
+    private const float evaNearClip = 0.08F;
+    private const float headSmoothing = 12.0F; // Dampens the movement of the head while walking
+
+    // Parts of the head that aren't attached to the helmet.
+    private static readonly string[] headMeshNames = { "head", "eye", "pupil", "teeth", "tongue", "helmet", "visor", "kerbalgirl_mesh", "hair" };
+
+    private bool addedCallbacks = false;
+    private bool viewing = false; // Whether we've changed the settings of the flight camera
+    private bool faceForward = true; // Not when returning from the map
+    private bool cameraMoved = false;
+    private Vector3 stockPosition; // Where KSP put the flight camera, relative to its pivot
+    private Vector3 smoothHead; // Relative to the part
+    private KerbalEVA kerbal;
+
+    private float savedMinPitch;
+    private float savedMinDistance;
+    private float savedMaxDistance;
+    private float savedMinHeightAtMinDist;
+    private float savedMinHeightAtMaxDist;
+    private float savedNearClip;
+
+    private readonly List<Renderer> headRenderers = new List<Renderer>();
+    private readonly List<UnityEngine.Rendering.ShadowCastingMode> savedShadowModes = new List<UnityEngine.Rendering.ShadowCastingMode>();
+    private bool headHidden = false;
+
+    public override void OnStart(StartState state)
+    {
+        base.OnStart(state);
+
+        if (HighLogic.LoadedSceneIsFlight && !addedCallbacks)
+        {
+            addedCallbacks = true;
+            TimingManager.LateUpdateAdd(TimingManager.TimingStage.ObscenelyEarly, BeforeFlightCamera);
+            TimingManager.LateUpdateAdd(TimingManager.TimingStage.Late, AfterFlightCamera);
+        }
+    }
+
+    public override void OnDestroy()
+    {
+        if (addedCallbacks)
+        {
+            addedCallbacks = false;
+            TimingManager.LateUpdateRemove(TimingManager.TimingStage.ObscenelyEarly, BeforeFlightCamera);
+            TimingManager.LateUpdateRemove(TimingManager.TimingStage.Late, AfterFlightCamera);
+        }
+        EndView();
+
+        base.OnDestroy();
+    }
+
+    protected override void OnDeselected()
+    {
+        faceForward = true;
+        EndView();
+    }
+
+    private bool CanView()
+    {
+        return camActive && part != null && vessel != null && vessel.isEVA && vessel == FlightGlobals.ActiveVessel &&
+            CameraManager.Instance != null && CameraManager.Instance.currentCameraMode == CameraManager.CameraMode.Flight &&
+            FlightCamera.fetch != null && FlightCamera.fetch.enabled && FlightCamera.fetch.updateActive;
+    }
+
+    // Puts the flight camera back where KSP left it, since KSP continues from there.
+    private void BeforeFlightCamera()
+    {
+        if (cameraMoved)
+        {
+            cameraMoved = false;
+            if (FlightCamera.fetch != null)
+            {
+                FlightCamera.fetch.transform.localPosition = stockPosition;
+            }
+        }
+    }
+
+    private void AfterFlightCamera()
+    {
+        if (camActive && !camEnabled && vessel != null && vessel.isEVA)
+        {
+            LeaveCamera();
+            return;
+        }
+
+        if (!CanView())
+        {
+            EndView();
+            return;
+        }
+        if (!viewing)
+        {
+            BeginView();
+        }
+
+        Transform cam = FlightCamera.fetch.transform;
+        stockPosition = cam.localPosition;
+        cameraMoved = true;
+
+        smoothHead = Vector3.Lerp(smoothHead, GetHeadPosition(), headSmoothing * Time.deltaTime);
+        cam.position = part.transform.TransformPoint(smoothHead) + cam.forward * eyeOffset.magnitude;
+        FlightCamera.fetch.mainCamera.nearClipPlane = evaNearClip;
+    }
+
+    private void BeginView()
+    {
+        DebugOutput("BeginView");
+
+        FlightCamera cam = FlightCamera.fetch;
+        viewing = true;
+        kerbal = part.FindModuleImplementing<KerbalEVA>();
+        smoothHead = GetHeadPosition();
+
+        savedMinPitch = cam.minPitch;
+        savedMinDistance = cam.minDistance;
+        savedMaxDistance = cam.maxDistance;
+        savedMinHeightAtMinDist = cam.minHeightAtMinDist;
+        savedMinHeightAtMaxDist = cam.minHeightAtMaxDist;
+        savedNearClip = cam.mainCamera.nearClipPlane;
+
+        // Keep the distance, so that it's still the same when we leave.
+        cam.minDistance = cam.maxDistance = cam.Distance;
+
+        // KSP doesn't let the camera look up when that would put it below the ground, but we're not at that position.
+        cam.minPitch = evaMinPitch;
+        cam.minHeightAtMinDist = cam.minHeightAtMaxDist = -1000000.0F;
+
+        // Start by looking the way the Kerbal is facing.
+        if (faceForward)
+        {
+            cam.SetCamCoordsFromPosition(cam.GetPivot().position - part.transform.forward * cam.Distance);
+            faceForward = false;
+        }
+
+        FindHeadRenderers();
+        Camera.onPreCull += HideHead;
+        Camera.onPostRender += ShowHead;
+    }
+
+    // Can be called at any time, also when the Kerbal is already destroyed.
+    private void EndView()
+    {
+        if (!viewing)
+        {
+            return;
+        }
+        DebugOutput("EndView");
+        viewing = false;
+
+        Camera.onPreCull -= HideHead;
+        Camera.onPostRender -= ShowHead;
+        RestoreHead();
+        headRenderers.Clear();
+        kerbal = null;
+
+        BeforeFlightCamera();
+
+        FlightCamera cam = FlightCamera.fetch;
+        if (cam != null)
+        {
+            cam.minPitch = savedMinPitch;
+            cam.minDistance = savedMinDistance;
+            cam.maxDistance = savedMaxDistance;
+            cam.minHeightAtMinDist = savedMinHeightAtMinDist;
+            cam.minHeightAtMaxDist = savedMinHeightAtMaxDist;
+            if (cam.mainCamera != null)
+            {
+                cam.mainCamera.nearClipPlane = savedNearClip;
+            }
+        }
+    }
+
+    // The center of the head relative to the part, following the animations.
+    private Vector3 GetHeadPosition()
+    {
+        if (kerbal != null && kerbal.helmetCollider != null)
+        {
+            SphereCollider head = kerbal.helmetCollider;
+            return part.transform.InverseTransformPoint(head.transform.TransformPoint(head.center));
+        }
+        return headLocation;
+    }
+
+    private void FindHeadRenderers()
+    {
+        headRenderers.Clear();
+        foreach (Renderer r in part.GetComponentsInChildren<Renderer>(true))
+        {
+            bool isHead = false;
+            if (r is MeshRenderer || r is SkinnedMeshRenderer)
+            {
+                string meshName = r.name.ToLowerInvariant();
+                isHead = headMeshNames.Any(n => meshName.Contains(n));
+                if (kerbal != null)
+                {
+                    isHead |= r == kerbal.helmetMesh || r == kerbal.VisorRenderer ||
+                        (kerbal.helmetTransform != null && r.transform.IsChildOf(kerbal.helmetTransform));
+                    isHead &= r != kerbal.bodyMesh && r != kerbal.neckringMesh;
+                }
+            }
+
+            DebugOutput((isHead ? "Head: " : "Not head: ") + r.name);
+            if (isHead)
+            {
+                headRenderers.Add(r);
+            }
+        }
+    }
+
+    // The head is only hidden while the flight camera renders, so it's still there for its shadow and for other cameras,
+    // such as the Kerbal's portrait.
+    private void HideHead(Camera cam)
+    {
+        if (headHidden || FlightCamera.fetch == null || cam != FlightCamera.fetch.mainCamera)
+        {
+            return;
+        }
+
+        headHidden = true;
+        savedShadowModes.Clear();
+        foreach (Renderer r in headRenderers)
+        {
+            savedShadowModes.Add(r != null ? r.shadowCastingMode : UnityEngine.Rendering.ShadowCastingMode.On);
+            if (r != null)
+            {
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.ShadowsOnly;
+            }
+        }
+    }
+
+    private void ShowHead(Camera cam)
+    {
+        if (FlightCamera.fetch != null && cam == FlightCamera.fetch.mainCamera)
+        {
+            RestoreHead();
+        }
+    }
+
+    private void RestoreHead()
+    {
+        if (!headHidden)
+        {
+            return;
+        }
+
+        headHidden = false;
+        for (int i = 0; i < headRenderers.Count; i++)
+        {
+            if (headRenderers[i] != null)
+            {
+                headRenderers[i].shadowCastingMode = savedShadowModes[i];
+            }
+        }
+    }
+
+    #endregion
 }
 
 #if false

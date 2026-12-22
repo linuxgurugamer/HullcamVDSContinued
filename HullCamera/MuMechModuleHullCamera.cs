@@ -409,6 +409,10 @@ namespace HullcamVDS
             if (!ReferenceEquals(oldCam, null))
             {
                 oldCam.camActive = false;
+                if (!ReferenceEquals(oldCam, newCam))
+                {
+                    oldCam.OnDeselected();
+                }
             }
 
             sCurrentCamera = newCam;
@@ -426,6 +430,11 @@ namespace HullcamVDS
             UpdateKeyHints();
         }
 
+        // Called when this is no longer the current camera. The part may already be destroyed.
+        protected virtual void OnDeselected()
+        {
+        }
+
         private static ScreenMessage sKeyHints = null;
 
         // Shows the key hints for the current camera, in the same place as the ones for a Kerbal on EVA.
@@ -433,17 +442,22 @@ namespace HullcamVDS
         {
             HideKeyHints();
 
-            // The keys only work in the flight view, and not while on EVA.
-            if (!sDisplayKeyHints || sCurrentCamera == null || FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.isEVA ||
+            // The keys only work in the flight view.
+            if (!sDisplayKeyHints || sCurrentCamera == null || FlightGlobals.ActiveVessel == null ||
                 CameraManager.Instance == null || CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
             {
                 return;
             }
 
             List<string> hints = new List<string>();
-            AddKeyHint(hints, CAMERA_NEXT, locHintNext);
-            AddKeyHint(hints, CAMERA_PREV, locHintPrev);
-            if (sAllowMainCamera)
+            // On EVA there's only the Kerbal's own view, which can always be left.
+            bool isEVA = FlightGlobals.ActiveVessel.isEVA;
+            if (!isEVA)
+            {
+                AddKeyHint(hints, CAMERA_NEXT, locHintNext);
+                AddKeyHint(hints, CAMERA_PREV, locHintPrev);
+            }
+            if (sAllowMainCamera || isEVA)
             {
                 AddKeyHint(hints, CAMERA_RESET, locHintExit);
             }
@@ -604,7 +618,8 @@ namespace HullcamVDS
             {
                 return;
             }
-            if (sAllowMainCamera)
+            // The other cameras can't be used on EVA, so there we always go back to the main camera.
+            if (sAllowMainCamera || (FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.isEVA))
             {
                 RestoreMainCamera();
             }
@@ -744,9 +759,18 @@ namespace HullcamVDS
                 }
             }
 
-            // Attempting to modify FlightCamera while in EVA results in glitching
-            if (CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight || FlightGlobals.ActiveVessel.isEVA)
+            if (CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
             {
+                return;
+            }
+
+            // A Kerbal walks in the direction the camera is facing, so on EVA only its own view can be used, see EVACamera.
+            if (FlightGlobals.ActiveVessel.isEVA)
+            {
+                if (sCurrentHandler == this)
+                {
+                    HandleEVAInput();
+                }
                 return;
             }
 
@@ -831,6 +855,16 @@ namespace HullcamVDS
             }
         }
 
+        private static void HandleEVAInput()
+        {
+            sActionFlags = new ActionFlags();
+
+            if (!KeysLocked() && (CAMERA_RESET.GetKeyDown() || GameSettings.CAMERA_NEXT.GetKeyDown()))
+            {
+                LeaveCamera();
+            }
+        }
+
         //public override void OnUpdate()
         void doOnUpdate()
         {
@@ -871,7 +905,7 @@ namespace HullcamVDS
             }
 
             // attempting to edit a disabled camera results in game glitching
-            // switching in EVA should be done by switching vessel first
+            // on EVA the camera isn't attached to a part, see EVACamera
             if (!FlightCamera.fetch.enabled || FlightGlobals.ActiveVessel.isEVA)
             {
                 return;
@@ -938,6 +972,15 @@ namespace HullcamVDS
             base.OnFixedUpdate();
         }
 
+        private void onVesselSwitching(Vessel from, Vessel to)
+        {
+            // Leave the Kerbal's view before the flight camera moves to the other vessel.
+            if (from != null && from.isEVA && !ReferenceEquals(sCurrentCamera, null))
+            {
+                RestoreMainCamera();
+            }
+        }
+
         private void onVesselChange(Vessel v)
         {
             // The saved control point belongs to the vessel we came from.
@@ -946,7 +989,7 @@ namespace HullcamVDS
                 sOrigVesselTransformPart = null;
             }
 
-            // We don't support viewing camera while in EVA, restore to default one
+            // We don't support viewing the cameras of a vessel while in EVA, restore to default one
             // If you want to view HullCam while in EVA consider using something like OCISLY
             if (v.isEVA && sCurrentCamera != null)
             {
@@ -995,6 +1038,7 @@ namespace HullcamVDS
             StaticInit();
 
             GameEvents.onGameSceneLoadRequested.Add(onGameSceneLoadRequested);
+            GameEvents.onVesselSwitching.Add(onVesselSwitching);
             GameEvents.onVesselChange.Add(onVesselChange);
             GameEvents.OnCameraChange.Add(OnCameraChange);
 
@@ -1066,9 +1110,10 @@ namespace HullcamVDS
             }
         }
 
-        public void OnDestroy()
+        public virtual void OnDestroy()
         {
             GameEvents.onGameSceneLoadRequested.Remove(onGameSceneLoadRequested);
+            GameEvents.onVesselSwitching.Remove(onVesselSwitching);
             GameEvents.onVesselChange.Remove(onVesselChange);
             GameEvents.OnCameraChange.Remove(OnCameraChange);
 
