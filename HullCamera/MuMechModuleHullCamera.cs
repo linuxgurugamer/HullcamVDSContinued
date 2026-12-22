@@ -282,12 +282,24 @@ namespace HullcamVDS
             sOrigFov = Camera.main.fieldOfView;
             sOrigPosition = FlightCamera.fetch.transform.localPosition;
             sOrigRotation = FlightCamera.fetch.transform.localRotation;
-            if (sOrigVesselTransformPart == null)
+            SaveControlPoint();
+        }
+
+        // Remembers the part the active vessel is controlled from, so it can be restored later.
+        private static void SaveControlPoint()
+        {
+            if (sOrigVesselTransformPart != null)
             {
-                sOrigVesselTransformPart = FlightGlobals.ActiveVessel.GetReferenceTransformPart();
+                return;
+            }
+
+            sOrigVesselTransformPart = FlightGlobals.ActiveVessel.GetReferenceTransformPart();
+            if (sOrigVesselTransformPart != null)
+            {
                 ScreenMessages.PostScreenMessage(locOriginalControlPoint + ": " + sOrigVesselTransformPart.partInfo.title);
             }
         }
+
         public static void RestoreMainFlightCamera(bool setFoV, bool setMode)
         {
             FlightCamera.fetch.transform.parent = sOrigParent;
@@ -400,82 +412,86 @@ namespace HullcamVDS
             MovieTime.ApplyCameraMode(mode);
         }
 
+        // Whether this camera can be switched to.
+        private bool IsSelectable()
+        {
+            if (!camEnabled || part == null || part.State == PartStates.DEAD)
+            {
+                return false;
+            }
+            return !sCycleOnlyActiveVessel || FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel == vessel;
+        }
+
+        // Switches to the next (direction > 0) or previous (direction < 0) camera that can be used.
         protected static void CycleCamera(int direction)
         {
             DebugOutput(String.Format("CycleMainCamera({0})", direction));
 
-            // Find the next camera to switch to, deactivate the current camera and activate the new one.
-            MuMechModuleHullCamera newCam = sCurrentCamera;
+            int step = direction < 0 ? -1 : 1;
+            int count = sCameras.Count;
 
-            // Iterates the number of cameras and returns as soon as a camera is chosen.
-            // Then if no camera is chosen, restore main camera as a last-ditch effort.
-            for (int i = 0; i < sCameras.Count + 1; i++)
+            // The main camera, if we can cycle to it, comes after the last camera.
+            bool cycleToMain = sAllowMainCamera && sCycleToMainCamera;
+            int slots = cycleToMain ? count + 1 : count;
+
+            // From the main camera, next goes to the first camera and previous to the last.
+            int start = sCameras.IndexOf(sCurrentCamera);
+            if (start < 0)
             {
+                start = step > 0 ? -1 : count;
+            }
 
-                // Check if cycle direction is referse and if the current cam is the first hullZcam
-                if (direction == -1 && sCameras.IndexOf(sCurrentCamera) == 0)
+            for (int i = 1; i <= slots; i++)
+            {
+                int slot = (start + step * i) % slots;
+                if (slot < 0)
                 {
-                    RestoreMainCamera();
-                    return;
+                    slot += slots;
                 }
-                int nextCam = sCameras.IndexOf(newCam) + direction;
-                if (nextCam >= sCameras.Count)
+                if (slot == count)
                 {
-                    if (sAllowMainCamera && sCycleToMainCamera)
-                    {
-                        if (sCurrentCamera != null)
-                        {
-                            RestoreMainCamera();
-                        }
-                        return;
-                    }
-                    nextCam = (direction > 0) ? 0 : sCameras.Count - 1;
-                }
-                newCam = sCameras[nextCam];
-
-#if true
-
-                if (newCam.vessel == FlightGlobals.ActiveVessel)
-                {
-                    if (GameSettings.MODIFIER_KEY.GetKey(false))
-                    {
-                        ModuleDockingNode mdn = newCam.part.FindModuleImplementing<ModuleDockingNode>();
-                        if (mdn != null)
-                        {
-                            if (sOrigVesselTransformPart == null)
-                            {
-                                sOrigVesselTransformPart = FlightGlobals.ActiveVessel.GetReferenceTransformPart();
-                                ScreenMessages.PostScreenMessage(locOriginalControlPoint + ": " + sOrigVesselTransformPart.partInfo.title);
-                            }
-
-                            newCam.part.SetReferenceTransform(mdn.controlTransform);
-                            FlightGlobals.ActiveVessel.SetReferenceTransform(newCam.part, true);
-
-                            ScreenMessages.PostScreenMessage(locControlPointChanged + " " + newCam.part.partInfo.title);
-                        }
-                    }
+                    break; // Main camera
                 }
 
-#endif
-
-                if (sCycleOnlyActiveVessel && FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel != newCam.vessel)
+                MuMechModuleHullCamera newCam = sCameras[slot];
+                if (newCam == null || !newCam.IsSelectable())
                 {
                     continue;
                 }
 
-
-                if (newCam.camEnabled && newCam.part.State != PartStates.DEAD)
+                if (GameSettings.MODIFIER_KEY.GetKey(false))
                 {
-                    SetCurrentCamera(newCam);
-                    IdentifyCamera();
-
-                    return;
+                    ControlFromCamera(newCam);
                 }
+                SetCurrentCamera(newCam);
+                IdentifyCamera();
+                return;
             }
-            // Failed to find a camera including cycling back to the one we started from. Default to main as a last-ditch effort.
-            if (sCurrentCamera != null)
+
+            // Either it's the main camera's turn, or there's no camera to use and we default to main as a last-ditch effort.
+            if (!ReferenceEquals(sCurrentCamera, null))
             {
                 RestoreMainCamera();
+            }
+        }
+
+        // If the camera is on a docking port of the active vessel, control the vessel from there.
+        private static void ControlFromCamera(MuMechModuleHullCamera cam)
+        {
+            if (cam.vessel != FlightGlobals.ActiveVessel)
+            {
+                return;
+            }
+
+            ModuleDockingNode mdn = cam.part.FindModuleImplementing<ModuleDockingNode>();
+            if (mdn != null)
+            {
+                SaveControlPoint();
+
+                cam.part.SetReferenceTransform(mdn.controlTransform);
+                FlightGlobals.ActiveVessel.SetReferenceTransform(cam.part, true);
+
+                ScreenMessages.PostScreenMessage(locControlPointChanged + " " + cam.part.partInfo.title);
             }
         }
 
@@ -673,7 +689,7 @@ namespace HullcamVDS
                 else
                 {
                     DebugOutput(" 2");
-                    CycleCamera(sCameras.Count);
+                    CycleCamera(-1);
                 }
             }
 #endif
@@ -784,7 +800,7 @@ namespace HullcamVDS
                 return;
             }
 
-            if (!sAllowMainCamera && sCurrentCamera == null && !FlightGlobals.ActiveVessel.isEVA)
+            if (!sAllowMainCamera && sCurrentCamera == null && IsSelectable())
             {
                 SetCurrentCamera(this);
             }
