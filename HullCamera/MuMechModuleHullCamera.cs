@@ -74,7 +74,7 @@ namespace HullcamVDS
         public float cameraClip = 0.1f; //0.05f;
 
         [KSPField]
-        public bool camActive = false; // Saves when we're viewing from this camera.
+        public bool camActive = false; // Whether we're viewing from this camera. Only set this through SetCurrentCamera.
 
         [KSPField]
         public bool camEnabled = true; // Lets us skip cycling through cameras.
@@ -338,12 +338,7 @@ namespace HullcamVDS
 
                 sOrigParent = null;
             }
-            if (sCurrentCamera != null)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.Normal);
-                sCurrentCamera.camActive = false;
-            }
-            sCurrentCamera = null;
+            SetCurrentCamera(null);
 
             /////////////////////////////////////
 
@@ -361,45 +356,48 @@ namespace HullcamVDS
 
         }
 
+        // The only place that changes which camera is being viewed from, so that there's never more than one active.
+        // Pass null for the main camera. This doesn't move the flight camera, see RestoreMainCamera and UpdateCamera.
+        private static void SetCurrentCamera(MuMechModuleHullCamera newCam)
+        {
+            MuMechModuleHullCamera oldCam = sCurrentCamera;
+
+            // The old camera may already be destroyed, in which case Unity's == says it's null.
+            if (!ReferenceEquals(oldCam, null))
+            {
+                oldCam.camActive = false;
+            }
+
+            sCurrentCamera = newCam;
+            if (newCam != null)
+            {
+                newCam.camActive = true;
+                newCam.UpdateActivateLabel();
+            }
+            if (oldCam != null && oldCam != newCam)
+            {
+                oldCam.UpdateActivateLabel();
+            }
+
+            changeCameraMode();
+        }
+
+        private void UpdateActivateLabel()
+        {
+            Events["ActivateCamera"].guiName = camActive ? locDeactivateCamera : locActivateCamera;
+        }
+
+        // Applies the filter that belongs to the current camera, or none for the main camera.
         public static void changeCameraMode()
         {
             DebugOutput("changeCameraMode");
-            if (sCurrentCamera.cameraMode == 0)
+
+            CameraFilter.eCameraMode mode = CameraFilter.eCameraMode.Normal;
+            if (sCurrentCamera != null && Enum.IsDefined(typeof(CameraFilter.eCameraMode), (int)sCurrentCamera.cameraMode))
             {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.Normal);
+                mode = (CameraFilter.eCameraMode)(int)sCurrentCamera.cameraMode;
             }
-            if (sCurrentCamera.cameraMode == 1)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.DockingCam);
-            }
-            if (sCurrentCamera.cameraMode == 2)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.BlackAndWhiteFilm);
-            }
-            if (sCurrentCamera.cameraMode == 3)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.BlackAndWhiteLoResTV);
-            }
-            if (sCurrentCamera.cameraMode == 4)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.BlackAndWhiteHiResTV);
-            }
-            if (sCurrentCamera.cameraMode == 5)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.ColorFilm);
-            }
-            if (sCurrentCamera.cameraMode == 6)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.ColorLoResTV);
-            }
-            if (sCurrentCamera.cameraMode == 7)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.ColorHiResTV);
-            }
-            if (sCurrentCamera.cameraMode == 8)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.NightVision);
-            }
+            MovieTime.ApplyCameraMode(mode);
         }
 
         protected static void CycleCamera(int direction)
@@ -417,7 +415,6 @@ namespace HullcamVDS
                 // Check if cycle direction is referse and if the current cam is the first hullZcam
                 if (direction == -1 && sCameras.IndexOf(sCurrentCamera) == 0)
                 {
-                    sCurrentCamera.camActive = false;
                     RestoreMainCamera();
                     return;
                 }
@@ -428,7 +425,6 @@ namespace HullcamVDS
                     {
                         if (sCurrentCamera != null)
                         {
-                            sCurrentCamera.camActive = false;
                             RestoreMainCamera();
                         }
                         return;
@@ -470,13 +466,7 @@ namespace HullcamVDS
 
                 if (newCam.camEnabled && newCam.part.State != PartStates.DEAD)
                 {
-                    if (sCurrentCamera != null)
-                    {
-                        sCurrentCamera.camActive = false;
-                    }
-                    sCurrentCamera = newCam;
-                    changeCameraMode();
-                    sCurrentCamera.camActive = true;
+                    SetCurrentCamera(newCam);
                     IdentifyCamera();
 
                     return;
@@ -485,8 +475,6 @@ namespace HullcamVDS
             // Failed to find a camera including cycling back to the one we started from. Default to main as a last-ditch effort.
             if (sCurrentCamera != null)
             {
-                sCurrentCamera.camActive = false;
-                sCurrentCamera = null;
                 RestoreMainCamera();
             }
         }
@@ -506,7 +494,7 @@ namespace HullcamVDS
         {
             DebugOutput("LeaveCamera");
 
-            if (sCurrentCamera == null)
+            if (ReferenceEquals(sCurrentCamera, null))
             {
                 return;
             }
@@ -531,22 +519,11 @@ namespace HullcamVDS
             }
             if (camActive)
             {
-                if (sAllowMainCamera)
-                {
-                    RestoreMainCamera();
-                }
-                else
-                {
-                    DebugOutput(" 6");
-                    CycleCamera(1);
-                }
+                LeaveCamera();
                 return;
             }
 
-            sCurrentCamera = this;
-            camActive = true;
-            changeCameraMode();
-
+            SetCurrentCamera(this);
         }
 
         protected void DirtyWindow()
@@ -565,7 +542,6 @@ namespace HullcamVDS
         public void ActivateCamera()
         {
             Activate();
-            Events["ActivateCamera"].guiName = camActive ? locDeactivateCamera : locActivateCamera;
         }
 
         [KSPEvent(guiActive = true, guiName = "#autoLOC_HULL_EVT_004")] //Disable Camera
@@ -576,14 +552,13 @@ namespace HullcamVDS
                 return;
             }
 
-            if (camActive)
-            {
-                LeaveCamera();
-                camActive = false;
-            }
-
             camEnabled = !camEnabled;
             Events["EnableCamera"].guiName = camEnabled ? locDisableCam : locEnableCam;
+
+            if (camActive && !camEnabled)
+            {
+                LeaveCamera();
+            }
 
             DirtyWindow();
         }
@@ -811,8 +786,7 @@ namespace HullcamVDS
 
             if (!sAllowMainCamera && sCurrentCamera == null && !FlightGlobals.ActiveVessel.isEVA)
             {
-                camActive = true;
-                sCurrentCamera = this;
+                SetCurrentCamera(this);
             }
 
             if (!camActive)
@@ -945,27 +919,20 @@ namespace HullcamVDS
                 DebugOutput("sCurrentHandler is this");
                 sCurrentHandler = null;
             }
-            if (sCurrentCamera == this)
-            {
-                DebugOutput("If it's the current camera");
-                // On destruction, revert to main camera so we're not left hanging.
-                LeaveCamera();
 
-            }
-            if (sCameras.Contains(this))
+            // Take it off the list first, so that we can't switch back to it.
+            bool wasCurrent = ReferenceEquals(sCurrentCamera, this);
+            bool removed = sCameras.Remove(this);
+            if (removed)
             {
-                sCameras.Remove(this);
                 DebugOutput(String.Format("Removed, now {0}", sCameras.Count));
-                // This happens when we're saving and reloading.
+            }
 
-                if (sCameras.Count < 1 && sOrigParent != null && (!this.camActive || !sAllowMainCamera))
-                {
-                    DebugOutput("Set sCurrentCamera to null");
-                    sCurrentCamera = null;
-                    DebugOutput("RestoreMainCamera");
-                    RestoreMainCamera();
-                    DebugOutput("RestoringMainCamera");
-                }
+            // On destruction, always revert to the main camera so that the flight camera isn't destroyed along with the part.
+            // If the main camera isn't allowed, UpdateCamera of a remaining camera takes over from there.
+            if (wasCurrent || (removed && sCameras.Count < 1 && sOrigParent != null))
+            {
+                RestoreMainCamera();
             }
         }
 
