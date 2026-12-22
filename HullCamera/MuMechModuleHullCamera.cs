@@ -646,13 +646,12 @@ namespace HullcamVDS
 
             // MapView.MapIsEnabled was replaced by CameraManager.CameraMode.Flight
 
-            if (sCurrentHandler == null)
+            if (sCurrentHandler == null || !sCurrentHandler.isActiveAndEnabled)
             {
                 sCurrentHandler = this;
             }
 
-
-            if (sCurrentCamera != null)
+            if (sCurrentHandler == this && sCurrentCamera != null)
             {
                 if (sCurrentCamera.vessel != FlightGlobals.ActiveVessel && !sCurrentCamera.vessel.loaded)
                 {
@@ -666,36 +665,10 @@ namespace HullcamVDS
                 return;
             }
 
-#if true
-            if (sActionFlags.deactivateCamera || CAMERA_RESET.GetKeyDown() || GameSettings.CAMERA_NEXT.GetKeyDown())
+            if (sCurrentHandler == this)
             {
-                LeaveCamera();
-                sActionFlags.deactivateCamera = false;
+                HandleInput();
             }
-#endif
-            if (sActionFlags.nextCamera || (sCurrentHandler == this && CAMERA_NEXT.GetKeyDown()))
-            {
-                CycleCamera(1);
-                sActionFlags.nextCamera = false;
-            }
-#if true
-            if (sActionFlags.prevCamera || (sCurrentHandler == this && CAMERA_PREV.GetKeyDown()))
-            {
-                if (sCameras.IndexOf(sCurrentCamera) != -1)
-                {
-                    CycleCamera(-1);
-                    sActionFlags.prevCamera = false;
-                }
-                else
-                {
-                    DebugOutput(" 2");
-                    CycleCamera(-1);
-                }
-            }
-#endif
-
-
-
 
             /*
 	        if (sCurrentCamera == this)
@@ -738,6 +711,31 @@ namespace HullcamVDS
 	            }
 	        } */
             doOnUpdate();
+        }
+
+        // Only called for the designated input handler, so that each key press or action is handled once.
+        private static void HandleInput()
+        {
+            // Clear the flags first, so that an action isn't repeated every frame if something goes wrong.
+            bool deactivate = sActionFlags.deactivateCamera || CAMERA_RESET.GetKeyDown() || GameSettings.CAMERA_NEXT.GetKeyDown();
+            bool next = sActionFlags.nextCamera || CAMERA_NEXT.GetKeyDown();
+            bool prev = sActionFlags.prevCamera || CAMERA_PREV.GetKeyDown();
+            sActionFlags.deactivateCamera = false;
+            sActionFlags.nextCamera = false;
+            sActionFlags.prevCamera = false;
+
+            if (deactivate)
+            {
+                LeaveCamera();
+            }
+            if (next)
+            {
+                CycleCamera(1);
+            }
+            if (prev)
+            {
+                CycleCamera(-1);
+            }
         }
 
         //public override void OnUpdate()
