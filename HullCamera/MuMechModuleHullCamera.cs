@@ -76,7 +76,7 @@ namespace HullcamVDS
         [KSPField]
         public bool camActive = false; // Whether we're viewing from this camera. Only set this through SetCurrentCamera.
 
-        [KSPField]
+        [KSPField(isPersistant = true)]
         public bool camEnabled = true; // Lets us skip cycling through cameras.
 
         [KSPField(isPersistant = false)]
