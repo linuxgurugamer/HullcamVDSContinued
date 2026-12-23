@@ -40,7 +40,7 @@ On EVA the Kerbal walks in the direction you're looking, like in the normal view
 
 This view isn't added when Through The Eyes is installed.
 
-Also, if you right-click and drag while in the view, you can 'look around' a little.
+You can look around in the same way as in the normal view, by dragging with the right mouse button or double-clicking it. In a command chair, double-click the middle mouse button to look forward again.
 
 Keep in mind that if you are cycling through all the cameras, then you will cycle through ALL the docking ports in range, not just those on the active vessel.  So if you have a space station with 10 docking ports, you will cycle through all 10.
 

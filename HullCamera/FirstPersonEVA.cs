@@ -21,11 +21,6 @@ public class EVACamera : MuMechModuleHullCamera
     [KSPField]
     new public float cameraZoomMult = 1.1f;
             
-    private bool resetting = false; //The green dude is in the act of facing forward again
-    private float resetTimer = 0.0F; //Our countdown for the motion of looking forward again
-    private float resetTime = 0.25F; //How long to take to reset
-    private float lookSpeed = 10.0F; //Sensitivity to mouse movement
-    
     private Vector3 eyeOffset = Vector3.forward * 0.1F; //Eyes don't exist at a point when you move your head
     private Vector3 headLocation = Vector3.up * .35f; // Where the centre of the head is
     
@@ -35,9 +30,6 @@ public class EVACamera : MuMechModuleHullCamera
     private float maxLatitude = 38.0F; // Don't allow further motion that this (degrees)
     private float maxAzimuth = 60.0F;
      
-    private float endLatitude = 0.0F; //the angles we've reached upon letting go of the mouse
-    private float endAzimuth = 0.0F; 
-    
     private Quaternion rotation;
     private bool init = false; //Because I wanted code to run on construction, but couldn't figure it out.
     
@@ -82,37 +74,29 @@ public class EVACamera : MuMechModuleHullCamera
             cameraFoV = Mathf.Clamp (cameraFoV / cameraZoomMult, cameraFoVMin, cameraFoVMax);
         }
         
-        ///NEW STUFF HERE:
-        if(!resetting && Input.GetMouseButtonUp(1)) { //Released right mouse button
-         resetting = true; 
-         endLatitude = Latitude; //the angles we've reached upon letting go of the mouse
-         endAzimuth = Azimuth;
-         resetTimer = resetTime; //Reset the reset timer (count down)
-         resetting = true;
+        // Look around in the same way as with the flight camera, which isn't updated while we're using it.
+        if (InputLockManager.IsLocked(ControlTypes.CAMERACONTROLS))
+        {
+            return;
         }
-        if(!resetting && Input.GetMouseButton(1)) { // Right Mouse Button Down
-            //Change the angles by the mouse movement
-            Azimuth += Input.GetAxis("Mouse X") * lookSpeed;
-            Latitude += Input.GetAxis("Mouse Y") * lookSpeed;
-            if (Mathf.Abs(Azimuth) > maxAzimuth) {
-                Azimuth = maxAzimuth * Mathf.Sign(Azimuth);
-            }
-            if (Mathf.Abs(Latitude) > maxLatitude) {
-                Latitude = maxLatitude * Mathf.Sign(Latitude);
-            }
-            Reorient();
-        } //button held down
-        if(resetting && !Input.GetMouseButton(1)) { //Reset
-            resetTimer -= Time.deltaTime; //keep counting down;
-            if (resetTimer <= 0.0F) { // don't allow negative timer values
-                resetTimer = 0.0F;
-                resetting = false;
-            }
-            var amountReset = resetTimer / resetTime; //How far we are in the reset
-            Latitude = Mathf.LerpAngle(0.0F, endLatitude, amountReset); //Interpolate
-            Azimuth = Mathf.LerpAngle(0.0F, endAzimuth, amountReset);
+        if (CameraMouseLook.GetMouseLook())
+        {
+            float lookSpeed = FlightCamera.fetch.orbitSensitivity * Mathf.Rad2Deg;
+            Azimuth = Mathf.Clamp(Azimuth + Input.GetAxis("Mouse X") * lookSpeed, -maxAzimuth, maxAzimuth);
+            Latitude = Mathf.Clamp(Latitude + Input.GetAxis("Mouse Y") * lookSpeed, -maxLatitude, maxLatitude);
             Reorient();
         }
+        if (Mouse.Middle.GetDoubleClick())
+        {
+            LookForward();
+        }
+    }
+
+    private void LookForward()
+    {
+        Latitude = 0.0F;
+        Azimuth = 0.0F;
+        Reorient();
     }
     
     private void Reorient() {
@@ -185,6 +169,7 @@ public class EVACamera : MuMechModuleHullCamera
     protected override void OnDeselected()
     {
         faceForward = true;
+        LookForward();
         EndView();
     }
 
