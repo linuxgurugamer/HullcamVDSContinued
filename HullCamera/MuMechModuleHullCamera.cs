@@ -1056,7 +1056,7 @@ namespace HullcamVDS
                     this.cameraFoV = this.cameraFoV > 0 ? Mathf.Clamp(this.cameraFoV, this.cameraFoVMin, this.cameraFoVMax) : this.cameraFoVMax;
                     DebugOutput(String.Format("Added, now {0}", sCameras.Count));
                 }
-                vessel.OnJustAboutToBeDestroyed += CleanUp;
+                CleanUpWithVessel();
             }
             part.OnJustAboutToBeDestroyed += CleanUp;
             part.OnEditorDestroy += CleanUp;
@@ -1072,6 +1072,23 @@ namespace HullcamVDS
             }
 
             base.OnStart(state);
+        }
+
+        private void CleanUpWithVessel()
+        {
+            Vessel current = vessel;
+            current.OnJustAboutToBeDestroyed += () =>
+            {
+                // When docking or sitting down in a command chair, only the vessel goes away and the part moves to the other one.
+                if (part != null && vessel != null && vessel != current)
+                {
+                    CleanUpWithVessel();
+                }
+                else
+                {
+                    CleanUp();
+                }
+            };
         }
 
         public void CleanUp()
