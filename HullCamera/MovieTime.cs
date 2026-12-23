@@ -155,10 +155,10 @@ namespace HullcamVDS
             {
                 print(currentMode);
             }
-            if (FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.targetObject == null)
-                return;
-            HasTargetData = (FlightGlobals.ActiveVessel.targetObject is Vessel || FlightGlobals.ActiveVessel.targetObject is ModuleDockingNode);
+            // Update these even without a target, otherwise the old target data stays on screen.
             currentMode = GetCameraMode().ToString();
+            HasTargetData = FlightGlobals.ActiveVessel != null &&
+                (FlightGlobals.ActiveVessel.targetObject is Vessel || FlightGlobals.ActiveVessel.targetObject is ModuleDockingNode);
 
             if (HasTargetData)
             {
@@ -206,8 +206,14 @@ namespace HullcamVDS
 
         public void SetCameraMode(CameraFilter.eCameraMode mode)
         {
+            ApplyCameraMode(mode);
+        }
+
+        // Also works while in MapView: the filter isn't rendered there, but has to be right when we get back.
+        public static void ApplyCameraMode(CameraFilter.eCameraMode mode)
+        {
             Debug.Log("SetCameraMode");
-            if (flightCameraFilter != null && MovieTimeFilter.LoadedScene() == MovieTimeFilter.eFilterType.Flight)
+            if (flightCameraFilter != null)
             {
                 flightCameraFilter.SetMode(mode);
             }

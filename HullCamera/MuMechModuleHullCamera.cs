@@ -67,16 +67,17 @@ namespace HullcamVDS
         [KSPField]
         public bool allowFlip = false;
 
+        // Field of view to start with. When a part doesn't set this (0), it starts at cameraFoVMax.
         [KSPField]
-        public float cameraFoV = 60;
+        public float cameraFoV = 0;
 
         [KSPField(isPersistant = false)]
         public float cameraClip = 0.1f; //0.05f;
 
         [KSPField]
-        public bool camActive = false; // Saves when we're viewing from this camera.
+        public bool camActive = false; // Whether we're viewing from this camera. Only set this through SetCurrentCamera.
 
-        [KSPField]
+        [KSPField(isPersistant = true)]
         public bool camEnabled = true; // Lets us skip cycling through cameras.
 
         [KSPField(isPersistant = false)]
@@ -139,6 +140,10 @@ namespace HullcamVDS
         private static string locSwitchCamera; //Switching to camera
         private static string locVessel; //on vessel
 
+        private static string locHintNext; //Next Camera
+        private static string locHintPrev; //Previous Camera
+        private static string locHintExit; //Exit Camera
+
         private static void LocalizationStringInit()
         {
             locActivateCamera = Localizer.Format("#autoLOC_HULL_EVT_001");
@@ -155,6 +160,10 @@ namespace HullcamVDS
             locControlPointChanged = Localizer.Format("#autoLOC_HULL_MSG_003");
             locSwitchCamera = Localizer.Format("#autoLOC_HULL_MSG_004");
             locVessel = Localizer.Format("#autoLOC_HULL_MSG_005");
+
+            locHintNext = Localizer.Format("#autoLOC_HULL_EVT_005");
+            locHintPrev = Localizer.Format("#autoLOC_HULL_EVT_006");
+            locHintExit = Localizer.Format("#autoLOC_HULL_MSG_006");
         }
 
         #endregion
@@ -182,6 +191,9 @@ namespace HullcamVDS
         public static bool sDisplayCameraNameWhenSwitching = true;
         public static bool sDisplayVesselNameWhenSwitching = true;
         public static float sMessageDuration = 3.0f;
+
+        // Shows the keys to switch and exit after switching to a camera.
+        public static bool sDisplayKeyHints = true;
 
         #endregion
 
@@ -249,6 +261,10 @@ namespace HullcamVDS
                     {
                         sDisplayVesselNameWhenSwitching = Boolean.Parse(cfg.GetValue("DisplayVesselNameWhenSwitching"));
                     }
+                    if (cfg.HasValue("DisplayKeyHints"))
+                    {
+                        sDisplayKeyHints = Boolean.Parse(cfg.GetValue("DisplayKeyHints"));
+                    }
                     if (cfg.HasValue("MessageDuration"))
                     {
                         try
@@ -282,12 +298,24 @@ namespace HullcamVDS
             sOrigFov = Camera.main.fieldOfView;
             sOrigPosition = FlightCamera.fetch.transform.localPosition;
             sOrigRotation = FlightCamera.fetch.transform.localRotation;
-            if (sOrigVesselTransformPart == null)
+            SaveControlPoint();
+        }
+
+        // Remembers the part the active vessel is controlled from, so it can be restored later.
+        private static void SaveControlPoint()
+        {
+            if (sOrigVesselTransformPart != null)
             {
-                sOrigVesselTransformPart = FlightGlobals.ActiveVessel.GetReferenceTransformPart();
+                return;
+            }
+
+            sOrigVesselTransformPart = FlightGlobals.ActiveVessel.GetReferenceTransformPart();
+            if (sOrigVesselTransformPart != null)
+            {
                 ScreenMessages.PostScreenMessage(locOriginalControlPoint + ": " + sOrigVesselTransformPart.partInfo.title);
             }
         }
+
         public static void RestoreMainFlightCamera(bool setFoV, bool setMode)
         {
             FlightCamera.fetch.transform.parent = sOrigParent;
@@ -300,11 +328,21 @@ namespace HullcamVDS
 
             if (setMode)
             {
+                // setMode resets how far the view was moved with the middle mouse button, so put that back afterwards
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                var offsetHdg = typeof(FlightCamera).GetField("offsetHdg", flags);
+                var offsetPitch = typeof(FlightCamera).GetField("offsetPitch", flags);
+                object origOffsetHdg = offsetHdg.GetValue(FlightCamera.fetch);
+                object origOffsetPitch = offsetPitch.GetValue(FlightCamera.fetch);
+
                 // Really just doing this for the camera mode message to show
                 FlightCamera.fetch.setMode(FlightCamera.fetch.mode);
 
+                offsetHdg.SetValue(FlightCamera.fetch, origOffsetHdg);
+                offsetPitch.SetValue(FlightCamera.fetch, origOffsetPitch);
+
                 // Set FoRlerp to startup value so zoom is smoother after setMode
-                var flRef = FlightCamera.fetch.GetType().GetField("FoRlerp", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var flRef = typeof(FlightCamera).GetField("FoRlerp", flags);
                 flRef.SetValue(FlightCamera.fetch, 1f);
             }
 
@@ -338,18 +376,18 @@ namespace HullcamVDS
 
                 sOrigParent = null;
             }
-            if (sCurrentCamera != null)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.Normal);
-                sCurrentCamera.camActive = false;
-            }
-            sCurrentCamera = null;
+            SetCurrentCamera(null);
 
             /////////////////////////////////////
 
             if (sOrigVesselTransformPart != null)
             {
-                if (GameSettings.MODIFIER_KEY.GetKey(false))
+                if (sOrigVesselTransformPart.vessel != FlightGlobals.ActiveVessel)
+                {
+                    // The part has ended up on another vessel (e.g. by undocking), so it's no use to this one.
+                    sOrigVesselTransformPart = null;
+                }
+                else if (GameSettings.MODIFIER_KEY.GetKey(false))
                 {
                     FlightGlobals.ActiveVessel.SetReferenceTransform(sOrigVesselTransformPart, true);
                     ScreenMessages.PostScreenMessage(locControlPointRestored + " " + sOrigVesselTransformPart.partInfo.title);
@@ -361,133 +399,203 @@ namespace HullcamVDS
 
         }
 
-        public static void changeCameraMode()
+        // The only place that changes which camera is being viewed from, so that there's never more than one active.
+        // Pass null for the main camera. This doesn't move the flight camera, see RestoreMainCamera and UpdateCamera.
+        private static void SetCurrentCamera(MuMechModuleHullCamera newCam)
         {
-            DebugOutput("changeCameraMode");
-            if (sCurrentCamera.cameraMode == 0)
+            MuMechModuleHullCamera oldCam = sCurrentCamera;
+
+            // The old camera may already be destroyed, in which case Unity's == says it's null.
+            if (!ReferenceEquals(oldCam, null))
             {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.Normal);
+                oldCam.camActive = false;
+                if (!ReferenceEquals(oldCam, newCam))
+                {
+                    oldCam.OnDeselected();
+                }
             }
-            if (sCurrentCamera.cameraMode == 1)
+
+            sCurrentCamera = newCam;
+            if (newCam != null)
             {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.DockingCam);
+                newCam.camActive = true;
+                newCam.UpdateActivateLabel();
             }
-            if (sCurrentCamera.cameraMode == 2)
+            if (oldCam != null && oldCam != newCam)
             {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.BlackAndWhiteFilm);
+                oldCam.UpdateActivateLabel();
             }
-            if (sCurrentCamera.cameraMode == 3)
+
+            changeCameraMode();
+            UpdateKeyHints();
+        }
+
+        // Called when this is no longer the current camera. The part may already be destroyed.
+        protected virtual void OnDeselected()
+        {
+        }
+
+        private static ScreenMessage sKeyHints = null;
+
+        // Shows the key hints for the current camera, in the same place as the ones for a Kerbal on EVA.
+        private static void UpdateKeyHints()
+        {
+            HideKeyHints();
+
+            // The keys only work in the flight view.
+            if (!sDisplayKeyHints || sCurrentCamera == null || FlightGlobals.ActiveVessel == null ||
+                CameraManager.Instance == null || CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
             {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.BlackAndWhiteLoResTV);
+                return;
             }
-            if (sCurrentCamera.cameraMode == 4)
+
+            List<string> hints = new List<string>();
+            // On EVA there's only the Kerbal's own view, which can always be left.
+            bool isEVA = FlightGlobals.ActiveVessel.isEVA;
+            if (!isEVA)
             {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.BlackAndWhiteHiResTV);
+                AddKeyHint(hints, CAMERA_NEXT, locHintNext);
+                AddKeyHint(hints, CAMERA_PREV, locHintPrev);
             }
-            if (sCurrentCamera.cameraMode == 5)
+            if (sAllowMainCamera || isEVA)
             {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.ColorFilm);
+                AddKeyHint(hints, CAMERA_RESET, locHintExit);
             }
-            if (sCurrentCamera.cameraMode == 6)
+
+            if (hints.Count > 0)
             {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.ColorLoResTV);
-            }
-            if (sCurrentCamera.cameraMode == 7)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.ColorHiResTV);
-            }
-            if (sCurrentCamera.cameraMode == 8)
-            {
-                sCurrentCamera.mt.SetCameraMode(CameraFilter.eCameraMode.NightVision);
+                sKeyHints = ScreenMessages.PostScreenMessage(String.Join("\n", hints.ToArray()), sMessageDuration, ScreenMessageStyle.KERBAL_EVA);
             }
         }
 
+        private static void HideKeyHints()
+        {
+            if (sKeyHints != null && ScreenMessages.Instance != null && ScreenMessages.Instance.ActiveMessages.Contains(sKeyHints))
+            {
+                ScreenMessages.RemoveMessage(sKeyHints);
+            }
+            sKeyHints = null;
+        }
+
+        private static void AddKeyHint(List<string> hints, KeyBinding binding, string description)
+        {
+            KeyCodeExtended key = binding.primary.isNone ? binding.secondary : binding.primary;
+            if (key.isNone)
+            {
+                return;
+            }
+
+            // KSP only has the names of these keys, but the symbols are what's on the keyboard.
+            string keyName = key.ToString();
+            if (key.code == KeyCode.Minus)
+            {
+                keyName = "-";
+            }
+            else if (key.code == KeyCode.Equals)
+            {
+                keyName = "=";
+            }
+            hints.Add("[" + keyName + "]: " + description);
+        }
+
+        private void UpdateActivateLabel()
+        {
+            Events["ActivateCamera"].guiName = camActive ? locDeactivateCamera : locActivateCamera;
+        }
+
+        // Applies the filter that belongs to the current camera, or none for the main camera.
+        public static void changeCameraMode()
+        {
+            DebugOutput("changeCameraMode");
+
+            CameraFilter.eCameraMode mode = CameraFilter.eCameraMode.Normal;
+            if (sCurrentCamera != null && Enum.IsDefined(typeof(CameraFilter.eCameraMode), (int)sCurrentCamera.cameraMode))
+            {
+                mode = (CameraFilter.eCameraMode)(int)sCurrentCamera.cameraMode;
+            }
+            MovieTime.ApplyCameraMode(mode);
+        }
+
+        // Whether this camera can be switched to.
+        private bool IsSelectable()
+        {
+            if (!camEnabled || part == null || part.State == PartStates.DEAD)
+            {
+                return false;
+            }
+            return !sCycleOnlyActiveVessel || FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel == vessel;
+        }
+
+        // Switches to the next (direction > 0) or previous (direction < 0) camera that can be used.
         protected static void CycleCamera(int direction)
         {
             DebugOutput(String.Format("CycleMainCamera({0})", direction));
 
-            // Find the next camera to switch to, deactivate the current camera and activate the new one.
-            MuMechModuleHullCamera newCam = sCurrentCamera;
+            int step = direction < 0 ? -1 : 1;
+            int count = sCameras.Count;
 
-            // Iterates the number of cameras and returns as soon as a camera is chosen.
-            // Then if no camera is chosen, restore main camera as a last-ditch effort.
-            for (int i = 0; i < sCameras.Count + 1; i++)
+            // The main camera, if we can cycle to it, comes after the last camera.
+            bool cycleToMain = sAllowMainCamera && sCycleToMainCamera;
+            int slots = cycleToMain ? count + 1 : count;
+
+            // From the main camera, next goes to the first camera and previous to the last.
+            int start = sCameras.IndexOf(sCurrentCamera);
+            if (start < 0)
             {
+                start = step > 0 ? -1 : count;
+            }
 
-                // Check if cycle direction is referse and if the current cam is the first hullZcam
-                if (direction == -1 && sCameras.IndexOf(sCurrentCamera) == 0)
+            for (int i = 1; i <= slots; i++)
+            {
+                int slot = (start + step * i) % slots;
+                if (slot < 0)
                 {
-                    sCurrentCamera.camActive = false;
-                    RestoreMainCamera();
-                    return;
+                    slot += slots;
                 }
-                int nextCam = sCameras.IndexOf(newCam) + direction;
-                if (nextCam >= sCameras.Count)
+                if (slot == count)
                 {
-                    if (sAllowMainCamera && sCycleToMainCamera)
-                    {
-                        if (sCurrentCamera != null)
-                        {
-                            sCurrentCamera.camActive = false;
-                            RestoreMainCamera();
-                        }
-                        return;
-                    }
-                    nextCam = (direction > 0) ? 0 : sCameras.Count - 1;
-                }
-                newCam = sCameras[nextCam];
-
-#if true
-
-                if (newCam.vessel == FlightGlobals.ActiveVessel)
-                {
-                    if (GameSettings.MODIFIER_KEY.GetKey(false))
-                    {
-                        ModuleDockingNode mdn = newCam.part.FindModuleImplementing<ModuleDockingNode>();
-                        if (mdn != null)
-                        {
-                            if (sOrigVesselTransformPart == null)
-                            {
-                                sOrigVesselTransformPart = FlightGlobals.ActiveVessel.GetReferenceTransformPart();
-                                ScreenMessages.PostScreenMessage(locOriginalControlPoint + ": " + sOrigVesselTransformPart.partInfo.title);
-                            }
-
-                            newCam.part.SetReferenceTransform(mdn.controlTransform);
-                            FlightGlobals.ActiveVessel.SetReferenceTransform(newCam.part, true);
-
-                            ScreenMessages.PostScreenMessage(locControlPointChanged + " " + newCam.part.partInfo.title);
-                        }
-                    }
+                    break; // Main camera
                 }
 
-#endif
-
-                if (sCycleOnlyActiveVessel && FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel != newCam.vessel)
+                MuMechModuleHullCamera newCam = sCameras[slot];
+                if (newCam == null || !newCam.IsSelectable())
                 {
                     continue;
                 }
 
-
-                if (newCam.camEnabled && newCam.part.State != PartStates.DEAD)
+                if (GameSettings.MODIFIER_KEY.GetKey(false))
                 {
-                    if (sCurrentCamera != null)
-                    {
-                        sCurrentCamera.camActive = false;
-                    }
-                    sCurrentCamera = newCam;
-                    changeCameraMode();
-                    sCurrentCamera.camActive = true;
-                    IdentifyCamera();
-
-                    return;
+                    ControlFromCamera(newCam);
                 }
+                SetCurrentCamera(newCam);
+                IdentifyCamera();
+                return;
             }
-            // Failed to find a camera including cycling back to the one we started from. Default to main as a last-ditch effort.
-            if (sCurrentCamera != null)
+
+            // Either it's the main camera's turn, or there's no camera to use and we default to main as a last-ditch effort.
+            if (!ReferenceEquals(sCurrentCamera, null))
             {
-                sCurrentCamera.camActive = false;
-                sCurrentCamera = null;
                 RestoreMainCamera();
+            }
+        }
+
+        // If the camera is on a docking port of the active vessel, control the vessel from there.
+        private static void ControlFromCamera(MuMechModuleHullCamera cam)
+        {
+            if (cam.vessel != FlightGlobals.ActiveVessel)
+            {
+                return;
+            }
+
+            ModuleDockingNode mdn = cam.part.FindModuleImplementing<ModuleDockingNode>();
+            if (mdn != null)
+            {
+                SaveControlPoint();
+
+                cam.part.SetReferenceTransform(mdn.controlTransform);
+                FlightGlobals.ActiveVessel.SetReferenceTransform(cam.part, true);
+
+                ScreenMessages.PostScreenMessage(locControlPointChanged + " " + cam.part.partInfo.title);
             }
         }
 
@@ -506,11 +614,12 @@ namespace HullcamVDS
         {
             DebugOutput("LeaveCamera");
 
-            if (sCurrentCamera == null)
+            if (ReferenceEquals(sCurrentCamera, null))
             {
                 return;
             }
-            if (sAllowMainCamera)
+            // The other cameras can't be used on EVA, so there we always go back to the main camera.
+            if (sAllowMainCamera || (FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.isEVA))
             {
                 RestoreMainCamera();
             }
@@ -531,22 +640,11 @@ namespace HullcamVDS
             }
             if (camActive)
             {
-                if (sAllowMainCamera)
-                {
-                    RestoreMainCamera();
-                }
-                else
-                {
-                    DebugOutput(" 6");
-                    CycleCamera(1);
-                }
+                LeaveCamera();
                 return;
             }
 
-            sCurrentCamera = this;
-            camActive = true;
-            changeCameraMode();
-
+            SetCurrentCamera(this);
         }
 
         protected void DirtyWindow()
@@ -565,7 +663,6 @@ namespace HullcamVDS
         public void ActivateCamera()
         {
             Activate();
-            Events["ActivateCamera"].guiName = camActive ? locDeactivateCamera : locActivateCamera;
         }
 
         [KSPEvent(guiActive = true, guiName = "#autoLOC_HULL_EVT_004")] //Disable Camera
@@ -576,14 +673,13 @@ namespace HullcamVDS
                 return;
             }
 
-            if (camActive)
-            {
-                LeaveCamera();
-                camActive = false;
-            }
-
             camEnabled = !camEnabled;
             Events["EnableCamera"].guiName = camEnabled ? locDisableCam : locEnableCam;
+
+            if (camActive && !camEnabled)
+            {
+                LeaveCamera();
+            }
 
             DirtyWindow();
         }
@@ -611,12 +707,7 @@ namespace HullcamVDS
             if (camActive)
             {
                 LeaveCamera();
-                camActive = false;
             }
-
-            camEnabled = !camEnabled;
-            Events["EnableCamera"].guiName = camEnabled ? locDeactivateCamera : locActivateCamera;
-            DirtyWindow();
         }
 
         [KSPAction("#autoLOC_HULL_EVT_005")] //Next Camera
@@ -655,13 +746,12 @@ namespace HullcamVDS
 
             // MapView.MapIsEnabled was replaced by CameraManager.CameraMode.Flight
 
-            if (sCurrentHandler == null)
+            if (sCurrentHandler == null || !sCurrentHandler.isActiveAndEnabled)
             {
                 sCurrentHandler = this;
             }
 
-
-            if (sCurrentCamera != null)
+            if (sCurrentHandler == this && sCurrentCamera != null)
             {
                 if (sCurrentCamera.vessel != FlightGlobals.ActiveVessel && !sCurrentCamera.vessel.loaded)
                 {
@@ -669,42 +759,25 @@ namespace HullcamVDS
                 }
             }
 
-            // Attempting to modify FlightCamera while in EVA results in glitching
-            if (CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight || FlightGlobals.ActiveVessel.isEVA)
+            if (CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
             {
                 return;
             }
 
-#if true
-            if (sActionFlags.deactivateCamera || CAMERA_RESET.GetKeyDown() || GameSettings.CAMERA_NEXT.GetKeyDown())
+            // A Kerbal walks in the direction the camera is facing, so on EVA only its own view can be used, see EVACamera.
+            if (FlightGlobals.ActiveVessel.isEVA)
             {
-                LeaveCamera();
-                sActionFlags.deactivateCamera = false;
-            }
-#endif
-            if (sActionFlags.nextCamera || (sCurrentHandler == this && CAMERA_NEXT.GetKeyDown()))
-            {
-                CycleCamera(1);
-                sActionFlags.nextCamera = false;
-            }
-#if true
-            if (sActionFlags.prevCamera || (sCurrentHandler == this && CAMERA_PREV.GetKeyDown()))
-            {
-                if (sCameras.IndexOf(sCurrentCamera) != -1)
+                if (sCurrentHandler == this)
                 {
-                    CycleCamera(-1);
-                    sActionFlags.prevCamera = false;
+                    HandleEVAInput();
                 }
-                else
-                {
-                    DebugOutput(" 2");
-                    CycleCamera(sCameras.Count);
-                }
+                return;
             }
-#endif
 
-
-
+            if (sCurrentHandler == this)
+            {
+                HandleInput();
+            }
 
             /*
 	        if (sCurrentCamera == this)
@@ -749,6 +822,49 @@ namespace HullcamVDS
             doOnUpdate();
         }
 
+        // KSP and other mods lock the camera controls while typing in a dialog, for example. Action groups have their own lock.
+        private static bool KeysLocked()
+        {
+            return InputLockManager.IsLocked(ControlTypes.CAMERACONTROLS);
+        }
+
+        // Only called for the designated input handler, so that each key press or action is handled once.
+        private static void HandleInput()
+        {
+            bool useKeys = !KeysLocked();
+
+            // Clear the flags first, so that an action isn't repeated every frame if something goes wrong.
+            bool deactivate = sActionFlags.deactivateCamera || (useKeys && (CAMERA_RESET.GetKeyDown() || GameSettings.CAMERA_NEXT.GetKeyDown()));
+            bool next = sActionFlags.nextCamera || (useKeys && CAMERA_NEXT.GetKeyDown());
+            bool prev = sActionFlags.prevCamera || (useKeys && CAMERA_PREV.GetKeyDown());
+            sActionFlags.deactivateCamera = false;
+            sActionFlags.nextCamera = false;
+            sActionFlags.prevCamera = false;
+
+            if (deactivate)
+            {
+                LeaveCamera();
+            }
+            if (next)
+            {
+                CycleCamera(1);
+            }
+            if (prev)
+            {
+                CycleCamera(-1);
+            }
+        }
+
+        private static void HandleEVAInput()
+        {
+            sActionFlags = new ActionFlags();
+
+            if (!KeysLocked() && (CAMERA_RESET.GetKeyDown() || GameSettings.CAMERA_NEXT.GetKeyDown()))
+            {
+                LeaveCamera();
+            }
+        }
+
         //public override void OnUpdate()
         void doOnUpdate()
         {
@@ -763,12 +879,13 @@ namespace HullcamVDS
             if (!camActive || CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
                 return;
 
-            if (sActionFlags.zoomIn || GameSettings.ZOOM_IN.GetKeyDown() || (Input.GetAxis("Mouse ScrollWheel") > 0))
+            bool useKeys = !KeysLocked();
+            if (sActionFlags.zoomIn || (useKeys && (GameSettings.ZOOM_IN.GetKeyDown() || Input.GetAxis("Mouse ScrollWheel") > 0)))
             {
                 cameraFoV = Mathf.Clamp(cameraFoV / cameraZoomMult, cameraFoVMin, cameraFoVMax);
                 sActionFlags.zoomIn = false;
             }
-            if (sActionFlags.zoomOut || GameSettings.ZOOM_OUT.GetKeyDown() || (Input.GetAxis("Mouse ScrollWheel") < 0))
+            if (sActionFlags.zoomOut || (useKeys && (GameSettings.ZOOM_OUT.GetKeyDown() || Input.GetAxis("Mouse ScrollWheel") < 0)))
             {
                 cameraFoV = Mathf.Clamp(cameraFoV * cameraZoomMult, cameraFoVMin, cameraFoVMax);
                 sActionFlags.zoomOut = false;
@@ -788,7 +905,7 @@ namespace HullcamVDS
             }
 
             // attempting to edit a disabled camera results in game glitching
-            // switching in EVA should be done by switching vessel first
+            // on EVA the camera isn't attached to a part, see EVACamera
             if (!FlightCamera.fetch.enabled || FlightGlobals.ActiveVessel.isEVA)
             {
                 return;
@@ -809,10 +926,9 @@ namespace HullcamVDS
                 return;
             }
 
-            if (!sAllowMainCamera && sCurrentCamera == null && !FlightGlobals.ActiveVessel.isEVA)
+            if (!sAllowMainCamera && sCurrentCamera == null && IsSelectable())
             {
-                camActive = true;
-                sCurrentCamera = this;
+                SetCurrentCamera(this);
             }
 
             if (!camActive)
@@ -856,9 +972,24 @@ namespace HullcamVDS
             base.OnFixedUpdate();
         }
 
+        private void onVesselSwitching(Vessel from, Vessel to)
+        {
+            // Leave the Kerbal's view before the flight camera moves to the other vessel.
+            if (from != null && from.isEVA && !ReferenceEquals(sCurrentCamera, null))
+            {
+                RestoreMainCamera();
+            }
+        }
+
         private void onVesselChange(Vessel v)
         {
-            // We don't support viewing camera while in EVA, restore to default one
+            // The saved control point belongs to the vessel we came from.
+            if (sOrigVesselTransformPart != null && sOrigVesselTransformPart.vessel != v)
+            {
+                sOrigVesselTransformPart = null;
+            }
+
+            // We don't support viewing the cameras of a vessel while in EVA, restore to default one
             // If you want to view HullCam while in EVA consider using something like OCISLY
             if (v.isEVA && sCurrentCamera != null)
             {
@@ -871,6 +1002,11 @@ namespace HullcamVDS
         {
             if (CameraManager.Instance == null)
                 return;
+
+            if (m != CameraManager.CameraMode.Flight)
+            {
+                HideKeyHints();
+            }
 
             if (sCurrentCamera == null)
                 return;
@@ -902,6 +1038,7 @@ namespace HullcamVDS
             StaticInit();
 
             GameEvents.onGameSceneLoadRequested.Add(onGameSceneLoadRequested);
+            GameEvents.onVesselSwitching.Add(onVesselSwitching);
             GameEvents.onVesselChange.Add(onVesselChange);
             GameEvents.OnCameraChange.Add(OnCameraChange);
 
@@ -916,10 +1053,10 @@ namespace HullcamVDS
                 if (!sCameras.Contains(this))
                 {
                     sCameras.Add(this);
-                    this.cameraFoV = this.cameraFoVMax;
+                    this.cameraFoV = this.cameraFoV > 0 ? Mathf.Clamp(this.cameraFoV, this.cameraFoVMin, this.cameraFoVMax) : this.cameraFoVMax;
                     DebugOutput(String.Format("Added, now {0}", sCameras.Count));
                 }
-                vessel.OnJustAboutToBeDestroyed += CleanUp;
+                CleanUpWithVessel();
             }
             part.OnJustAboutToBeDestroyed += CleanUp;
             part.OnEditorDestroy += CleanUp;
@@ -937,6 +1074,23 @@ namespace HullcamVDS
             base.OnStart(state);
         }
 
+        private void CleanUpWithVessel()
+        {
+            Vessel current = vessel;
+            current.OnJustAboutToBeDestroyed += () =>
+            {
+                // When docking or sitting down in a command chair, only the vessel goes away and the part moves to the other one.
+                if (part != null && vessel != null && vessel != current)
+                {
+                    CleanUpWithVessel();
+                }
+                else
+                {
+                    CleanUp();
+                }
+            };
+        }
+
         public void CleanUp()
         {
             DebugOutput("Cleanup");
@@ -945,27 +1099,20 @@ namespace HullcamVDS
                 DebugOutput("sCurrentHandler is this");
                 sCurrentHandler = null;
             }
-            if (sCurrentCamera == this)
-            {
-                DebugOutput("If it's the current camera");
-                // On destruction, revert to main camera so we're not left hanging.
-                LeaveCamera();
 
-            }
-            if (sCameras.Contains(this))
+            // Take it off the list first, so that we can't switch back to it.
+            bool wasCurrent = ReferenceEquals(sCurrentCamera, this);
+            bool removed = sCameras.Remove(this);
+            if (removed)
             {
-                sCameras.Remove(this);
                 DebugOutput(String.Format("Removed, now {0}", sCameras.Count));
-                // This happens when we're saving and reloading.
+            }
 
-                if (sCameras.Count < 1 && sOrigParent != null && (!this.camActive || !sAllowMainCamera))
-                {
-                    DebugOutput("Set sCurrentCamera to null");
-                    sCurrentCamera = null;
-                    DebugOutput("RestoreMainCamera");
-                    RestoreMainCamera();
-                    DebugOutput("RestoringMainCamera");
-                }
+            // On destruction, always revert to the main camera so that the flight camera isn't destroyed along with the part.
+            // If the main camera isn't allowed, UpdateCamera of a remaining camera takes over from there.
+            if (wasCurrent || (removed && sCameras.Count < 1 && sOrigParent != null))
+            {
+                RestoreMainCamera();
             }
         }
 
@@ -980,9 +1127,10 @@ namespace HullcamVDS
             }
         }
 
-        public void OnDestroy()
+        public virtual void OnDestroy()
         {
             GameEvents.onGameSceneLoadRequested.Remove(onGameSceneLoadRequested);
+            GameEvents.onVesselSwitching.Remove(onVesselSwitching);
             GameEvents.onVesselChange.Remove(onVesselChange);
             GameEvents.OnCameraChange.Remove(OnCameraChange);
 
