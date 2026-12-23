@@ -328,11 +328,21 @@ namespace HullcamVDS
 
             if (setMode)
             {
+                // setMode resets how far the view was moved with the middle mouse button, so put that back afterwards
+                const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                var offsetHdg = typeof(FlightCamera).GetField("offsetHdg", flags);
+                var offsetPitch = typeof(FlightCamera).GetField("offsetPitch", flags);
+                object origOffsetHdg = offsetHdg.GetValue(FlightCamera.fetch);
+                object origOffsetPitch = offsetPitch.GetValue(FlightCamera.fetch);
+
                 // Really just doing this for the camera mode message to show
                 FlightCamera.fetch.setMode(FlightCamera.fetch.mode);
 
+                offsetHdg.SetValue(FlightCamera.fetch, origOffsetHdg);
+                offsetPitch.SetValue(FlightCamera.fetch, origOffsetPitch);
+
                 // Set FoRlerp to startup value so zoom is smoother after setMode
-                var flRef = FlightCamera.fetch.GetType().GetField("FoRlerp", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                var flRef = typeof(FlightCamera).GetField("FoRlerp", flags);
                 flRef.SetValue(FlightCamera.fetch, 1f);
             }
 
