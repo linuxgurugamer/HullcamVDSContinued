@@ -163,7 +163,8 @@ public class EVACamera : MuMechModuleHullCamera
         {
             addedCallbacks = true;
             TimingManager.LateUpdateAdd(TimingManager.TimingStage.ObscenelyEarly, BeforeFlightCamera);
-            TimingManager.LateUpdateAdd(TimingManager.TimingStage.Late, AfterFlightCamera);
+            // The flight camera is updated after TimingStage.Late, so that would be too early.
+            TimingManager.LateUpdateAdd(TimingManager.TimingStage.BetterLateThanNever, AfterFlightCamera);
         }
     }
 
@@ -173,7 +174,7 @@ public class EVACamera : MuMechModuleHullCamera
         {
             addedCallbacks = false;
             TimingManager.LateUpdateRemove(TimingManager.TimingStage.ObscenelyEarly, BeforeFlightCamera);
-            TimingManager.LateUpdateRemove(TimingManager.TimingStage.Late, AfterFlightCamera);
+            TimingManager.LateUpdateRemove(TimingManager.TimingStage.BetterLateThanNever, AfterFlightCamera);
         }
         EndView();
 
