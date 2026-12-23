@@ -131,6 +131,7 @@ public class EVACamera : MuMechModuleHullCamera
 
     private const float evaMinPitch = -1.4F; // How far to look up (radians)
     private const float evaNearClip = 0.08F;
+    private const float evaEyeDrop = 0.05F; // How far the eyes are below the center of the head
     private const float headSmoothing = 12.0F; // Dampens the movement of the head while walking
 
     // Parts of the head that aren't attached to the helmet.
@@ -302,13 +303,13 @@ public class EVACamera : MuMechModuleHullCamera
         }
     }
 
-    // The center of the head relative to the part, following the animations.
+    // The height of the eyes in the center of the head, relative to the part and following the animations.
     private Vector3 GetHeadPosition()
     {
         if (kerbal != null && kerbal.helmetCollider != null)
         {
             SphereCollider head = kerbal.helmetCollider;
-            return part.transform.InverseTransformPoint(head.transform.TransformPoint(head.center));
+            return part.transform.InverseTransformPoint(head.transform.TransformPoint(head.center)) - Vector3.up * evaEyeDrop;
         }
         return headLocation;
     }
