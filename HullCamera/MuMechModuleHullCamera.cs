@@ -798,13 +798,21 @@ namespace HullcamVDS
             doOnUpdate();
         }
 
+        // KSP and other mods lock the camera controls while typing in a dialog, for example. Action groups have their own lock.
+        private static bool KeysLocked()
+        {
+            return InputLockManager.IsLocked(ControlTypes.CAMERACONTROLS);
+        }
+
         // Only called for the designated input handler, so that each key press or action is handled once.
         private static void HandleInput()
         {
+            bool useKeys = !KeysLocked();
+
             // Clear the flags first, so that an action isn't repeated every frame if something goes wrong.
-            bool deactivate = sActionFlags.deactivateCamera || CAMERA_RESET.GetKeyDown() || GameSettings.CAMERA_NEXT.GetKeyDown();
-            bool next = sActionFlags.nextCamera || CAMERA_NEXT.GetKeyDown();
-            bool prev = sActionFlags.prevCamera || CAMERA_PREV.GetKeyDown();
+            bool deactivate = sActionFlags.deactivateCamera || (useKeys && (CAMERA_RESET.GetKeyDown() || GameSettings.CAMERA_NEXT.GetKeyDown()));
+            bool next = sActionFlags.nextCamera || (useKeys && CAMERA_NEXT.GetKeyDown());
+            bool prev = sActionFlags.prevCamera || (useKeys && CAMERA_PREV.GetKeyDown());
             sActionFlags.deactivateCamera = false;
             sActionFlags.nextCamera = false;
             sActionFlags.prevCamera = false;
@@ -837,12 +845,13 @@ namespace HullcamVDS
             if (!camActive || CameraManager.Instance.currentCameraMode != CameraManager.CameraMode.Flight)
                 return;
 
-            if (sActionFlags.zoomIn || GameSettings.ZOOM_IN.GetKeyDown() || (Input.GetAxis("Mouse ScrollWheel") > 0))
+            bool useKeys = !KeysLocked();
+            if (sActionFlags.zoomIn || (useKeys && (GameSettings.ZOOM_IN.GetKeyDown() || Input.GetAxis("Mouse ScrollWheel") > 0)))
             {
                 cameraFoV = Mathf.Clamp(cameraFoV / cameraZoomMult, cameraFoVMin, cameraFoVMax);
                 sActionFlags.zoomIn = false;
             }
-            if (sActionFlags.zoomOut || GameSettings.ZOOM_OUT.GetKeyDown() || (Input.GetAxis("Mouse ScrollWheel") < 0))
+            if (sActionFlags.zoomOut || (useKeys && (GameSettings.ZOOM_OUT.GetKeyDown() || Input.GetAxis("Mouse ScrollWheel") < 0)))
             {
                 cameraFoV = Mathf.Clamp(cameraFoV * cameraZoomMult, cameraFoVMin, cameraFoVMax);
                 sActionFlags.zoomOut = false;
